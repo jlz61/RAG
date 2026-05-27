@@ -1,0 +1,47 @@
+# Python cache and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+.env/
+conda-meta/
+
+# Local secrets
+.env
+!.env.example
+
+# Build, packaging, and test artifacts
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime vector indexes and uploaded documents
+vectorstore/*
+!vectorstore/.gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
+
+# Logs and local temporary files
+*.log
+*.tmp
+*.bak
+.cache/
+tmp/
+temp/
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
