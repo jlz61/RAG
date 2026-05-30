@@ -73,33 +73,51 @@ def clear_chat_memory():
     """清空短期对话记忆。"""
 
     short_term_memory.clear()
-    return [], "短期对话记忆已清空。"
+    return [], "短期对话记忆已清空。", []
 
 
-def chat(user_message, chat_history):
+def chat(user_message, chat_history, feedback_events):
     """Gradio 聊天回调：执行 RAG 并更新右侧召回面板。"""
 
     chat_history = chat_history or []
+    feedback_events = feedback_events or []
     if not user_message or not user_message.strip():
-        return chat_history, "", "请输入问题。"
+        return chat_history, "", "请输入问题。", feedback_events, format_global_stats(rag_chain.mba_router.global_stats())
 
     try:
         result = rag_chain.answer(user_message.strip())
         answer = result["answer"]
+        strategy_info = result.get("strategy_info", {})
         retrieved_markdown = format_retrieved_items(
             result["rewritten_query"],
             result["retrieved_items"],
-            result.get("strategy_info", {}),
+            strategy_info,
         )
     except Exception as exc:
         answer = f"聊天处理失败：{type(exc).__name__}: {exc}"
+        strategy_info = {}
         retrieved_markdown = "本轮聊天处理失败，未生成召回结果。"
 
+    assistant_index = len(chat_history) + 1
     chat_history = chat_history + [
         {"role": "user", "content": user_message},
         {"role": "assistant", "content": answer},
     ]
-    return chat_history, "", retrieved_markdown
+    if strategy_info.get("event_id"):
+        feedback_events = feedback_events + [
+            {
+                "message_index": assistant_index,
+                "answer": answer,
+                "event_id": strategy_info["event_id"],
+            }
+        ]
+    return (
+        chat_history,
+        "",
+        retrieved_markdown,
+        feedback_events,
+        format_global_stats(rag_chain.mba_router.global_stats()),
+    )
 
 
 def format_retrieved_items(
@@ -129,6 +147,8 @@ def format_retrieved_items(
         chunk_id = metadata.get("chunk_id", "unknown")
         source_type = item.get("source_type", "team_doc")
         source_path = metadata.get("source_path", "unknown")
+        retrieval_round = metadata.get("retrieval_round", "unknown")
+        retrieval_query = metadata.get("retrieval_query", "unknown")
         score = item.get("score", 0.0)
         content = item.get("content", "")
         snippet = content[:700] + ("..." if len(content) > 700 else "")
@@ -136,6 +156,8 @@ def format_retrieved_items(
             f"### Top {index}: {file_name} / chunk_{chunk_id}\n"
             f"- 类型：{source_type}\n"
             f"- 分数：{score:.4f}\n"
+            f"- 检索轮次：{retrieval_round}\n"
+            f"- 检索 Query：`{retrieval_query}`\n"
             f"- 路径：`{source_path}`\n\n"
             f"```text\n{snippet}\n```\n"
         )
@@ -146,17 +168,93 @@ def format_mba_strategy_info(strategy_info: dict) -> str:
     """格式化 MBA-RAG 策略信息。"""
 
     use_memory = "是" if strategy_info.get("use_memory") else "否"
+    multi_retrieval = "是" if strategy_info.get("multi_retrieval_enabled") else "否"
+    queries = strategy_info.get("retrieval_queries", [])
+    round_details = strategy_info.get("round_details", [])
+    query_lines = "\n".join(f"  - `{query}`" for query in queries) or "  - 无"
+    round_lines = "\n".join(
+        f"  - 第 {detail.get('round')} 轮：新增 {detail.get('new_chunks', 0)} 个 chunk"
+        for detail in round_details
+    ) or "  - 无"
     return (
         "### MBA-RAG 策略信息\n"
         f"- 选择 arm：`{strategy_info.get('arm_label', strategy_info.get('arm', 'unknown'))}`\n"
-        f"- 模式：`{strategy_info.get('mode', 'unknown')}`\n"
-        f"- Query 复杂度：{float(strategy_info.get('complexity_score', 0.0)):.3f}\n"
-        f"- 检索成本：{strategy_info.get('cost', 0)}，Top-K：{strategy_info.get('top_k', 0)}，检索长期记忆：{use_memory}\n"
-        f"- 本轮 reward：{float(strategy_info.get('reward', 0.0)):.3f}\n"
+        f"- 模式：`{strategy_info.get('mode', 'unknown')}`，epsilon：{float(strategy_info.get('epsilon', 0.0)):.3f}\n"
+        f"- Query 复杂度：{float(strategy_info.get('complexity_score', 0.0)):.3f}，分桶：`{strategy_info.get('complexity_bucket', 'unknown')}`\n"
+        f"- 检索预算：Top-K {strategy_info.get('top_k', 0)}，检索长期记忆：{use_memory}\n"
+        f"- 多次检索：{multi_retrieval}，实际检索轮数：{strategy_info.get('retrieval_rounds', 0)}\n"
+        f"- 实际归一化成本：{float(strategy_info.get('actual_cost', 0.0)):.3f}\n"
+        f"- 本轮 auto reward：{float(strategy_info.get('auto_reward', 0.0)):.3f}\n"
         f"- 历史平均 reward：{float(strategy_info.get('updated_average_reward', strategy_info.get('historical_average_reward', 0.0))):.3f}\n"
         f"- 历史选择次数：{strategy_info.get('updated_count', strategy_info.get('historical_count', 0))}\n"
-        f"- 选择原因：{strategy_info.get('reason', '未记录')}"
+        f"- 选择原因：{strategy_info.get('reason', '未记录')}\n"
+        f"- 检索 Query：\n{query_lines}\n"
+        f"- 每轮新增召回：\n{round_lines}"
     )
+
+
+def format_global_stats(stats: dict) -> str:
+    """格式化全部 arm 的累计统计。"""
+
+    labels = {
+        "no_retrieval": "No Retrieval",
+        "light_retrieval": "Light Retrieval",
+        "standard_retrieval": "Standard Retrieval",
+        "deep_retrieval": "Deep Retrieval",
+    }
+    lines = [
+        "### MBA-RAG 全局统计",
+        "| Arm | 累计次数 | 平均 Reward | 最近 Reward |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for arm_name, label in labels.items():
+        arm_stats = stats.get(arm_name, {})
+        lines.append(
+            f"| {label} | {arm_stats.get('count', 0)} | "
+            f"{float(arm_stats.get('average_reward', 0.0)):.3f} | "
+            f"{float(arm_stats.get('last_reward', 0.0)):.3f} |"
+        )
+    return "\n".join(lines)
+
+
+def reset_mba_stats():
+    """显式重置 MBA-RAG 运行统计。"""
+
+    stats = rag_chain.mba_router.reset_stats()
+    return "MBA-RAG 策略统计已重置。", format_global_stats(stats)
+
+
+def handle_chat_feedback(feedback_events, data: gr.LikeData):
+    """将聊天点赞/点踩反馈写回对应 MBA-RAG 事件。"""
+
+    feedback_events = feedback_events or []
+    event = _find_feedback_event(feedback_events, data)
+    if event is None:
+        return "未找到对应的 MBA-RAG 事件。", format_global_stats(rag_chain.mba_router.global_stats())
+
+    result = rag_chain.mba_router.apply_feedback(event["event_id"], bool(data.liked))
+    if result is None:
+        return "该回答的 MBA-RAG 事件已过期。", format_global_stats(rag_chain.mba_router.global_stats())
+
+    feedback_text = "点赞" if data.liked else "点踩"
+    return (
+        f"已记录{feedback_text}，修正后 reward：{result['final_reward']:.3f}",
+        format_global_stats(result["stats"]),
+    )
+
+
+def _find_feedback_event(feedback_events: list[dict], data: gr.LikeData) -> dict | None:
+    index = data.index[0] if isinstance(data.index, tuple) else data.index
+    if isinstance(index, int):
+        for event in reversed(feedback_events):
+            if event.get("message_index") == index:
+                return event
+
+    value = data.value.get("content") if isinstance(data.value, dict) else data.value
+    for event in reversed(feedback_events):
+        if event.get("answer") == value:
+            return event
+    return None
 
 
 def run_unit_test_agent(file_obj, target: str, business_context: str):
@@ -191,6 +289,7 @@ def run_unit_test_agent(file_obj, target: str, business_context: str):
 
 with gr.Blocks(title="团队知识库 RAG") as demo:
     gr.Markdown("# 团队知识库 RAG")
+    feedback_events = gr.State([])
 
     with gr.Tabs():
         with gr.Tab("团队知识库 RAG"):
@@ -205,6 +304,7 @@ with gr.Blocks(title="团队知识库 RAG") as demo:
                     build_button = gr.Button("构建知识库", variant="primary")
                     rebuild_button = gr.Button("重建知识库")
                     clear_memory_button = gr.Button("清空对话记忆")
+                    reset_mba_button = gr.Button("重置 MBA-RAG 统计")
                     build_status = gr.Textbox(label="状态", lines=8)
 
                 with gr.Column(scale=2, min_width=460):
@@ -221,12 +321,28 @@ with gr.Blocks(title="团队知识库 RAG") as demo:
                 with gr.Column(scale=1, min_width=320):
                     gr.Markdown("## 本轮召回")
                     retrieved_panel = gr.Markdown("暂无召回片段。")
+                    mba_feedback_status = gr.Markdown("")
+                    mba_stats_panel = gr.Markdown(format_global_stats(rag_chain.mba_router.global_stats()))
 
             build_button.click(build_knowledge_base, inputs=[file_upload], outputs=[build_status])
             rebuild_button.click(rebuild_knowledge_base, inputs=[file_upload], outputs=[build_status])
-            clear_memory_button.click(clear_chat_memory, outputs=[chatbot, build_status])
-            send_button.click(chat, inputs=[user_input, chatbot], outputs=[chatbot, user_input, retrieved_panel])
-            user_input.submit(chat, inputs=[user_input, chatbot], outputs=[chatbot, user_input, retrieved_panel])
+            clear_memory_button.click(clear_chat_memory, outputs=[chatbot, build_status, feedback_events])
+            reset_mba_button.click(reset_mba_stats, outputs=[build_status, mba_stats_panel])
+            send_button.click(
+                chat,
+                inputs=[user_input, chatbot, feedback_events],
+                outputs=[chatbot, user_input, retrieved_panel, feedback_events, mba_stats_panel],
+            )
+            user_input.submit(
+                chat,
+                inputs=[user_input, chatbot, feedback_events],
+                outputs=[chatbot, user_input, retrieved_panel, feedback_events, mba_stats_panel],
+            )
+            chatbot.like(
+                handle_chat_feedback,
+                inputs=[feedback_events],
+                outputs=[mba_feedback_status, mba_stats_panel],
+            )
 
         with gr.Tab("单元测试 Agent"):
             with gr.Row():

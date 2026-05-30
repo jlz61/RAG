@@ -74,7 +74,12 @@ EMBEDDING_BATCH_SIZE=10
 TOP_K=4
 SHORT_TERM_MEMORY_WINDOW=5
 MBA_EPSILON=0.15
+MBA_MIN_EPSILON=0.05
 MBA_COST_LAMBDA=0.12
+MBA_DEEP_MAX_SUB_QUERIES=3
+MBA_DEEP_TOP_K_PER_QUERY=3
+MBA_DEEP_MIN_NEW_CHUNKS=1
+MBA_CONTEXT_MAX_CHUNKS=10
 ```
 
 如果不配置 `OPENAI_API_KEY`，系统会自动使用 mock LLM。  
@@ -124,7 +129,29 @@ EMBEDDING_BATCH_SIZE=10
 - `standard_retrieval`：默认 Top-K 检索，适合一般知识库问答。
 - `deep_retrieval`：更高 Top-K + 长期记忆检索，适合总结、对比、迁移建议、多步骤问题。
 
-策略统计保存在 `vectorstore/mba_policy_stats.json`，记录每个 arm 的选择次数、平均 reward 和最近一次策略表现。右侧“本轮召回”区域会展示 MBA-RAG 策略信息，包括复杂度、选择 arm、探索/利用模式、检索成本、reward 和选择原因。
+策略统计保存在 `vectorstore/mba_policy_stats.json`。文件使用版本化结构和原子写入，记录全局 arm 统计、`simple / normal / complex` 复杂度分桶统计以及最近回答事件。旧版统计 JSON 会在启动时自动迁移，不会丢失历史。
+
+右侧“本轮召回”区域会展示 MBA-RAG 策略信息，包括复杂度、选择 arm、探索/利用模式、真实检索成本、reward、子查询和每轮新增 chunk。页面同时展示四个 arm 的全局累计统计，并提供显式“重置 MBA-RAG 统计”按钮。
+
+对于 `deep_retrieval`，系统会执行更高预算的多次检索：
+
+1. 使用原始 Rewrite Query 进行首轮召回。
+2. 由 LLM 将复杂问题拆成最多 3 个子查询；无 API Key 时使用启发式 fallback。
+3. 对子查询分别检索，使用 Reciprocal Rank Fusion 合并排名并按 chunk metadata 去重。
+4. 如果新一轮没有新增有效 chunk，或达到上下文预算，则提前停止。
+5. 将融合后的上下文交给 LLM 回答。
+
+Reward 使用可解释代理指标：
+
+```text
+auto_reward =
+  retrieval_quality * 0.45
+  + context_coverage * 0.25
+  + answer_quality * 0.30
+  - MBA_COST_LAMBDA * normalized_actual_cost
+```
+
+真实检索成本由向量检索轮数、长期记忆检索次数和召回 chunk 数计算，不再按 Deep arm 固定扣分。聊天窗口支持点赞/点踩反馈：点赞或点踩会修正对应回答的 final reward，但不会重复增加 arm 选择次数。
 
 可调参数：
 
@@ -134,6 +161,8 @@ MBA_COST_LAMBDA=0.12
 ```
 
 `MBA_EPSILON` 控制探索概率，`MBA_COST_LAMBDA` 控制检索成本惩罚强度。
+
+`MBA_MIN_EPSILON` 控制探索概率衰减下限。其余 `MBA_DEEP_*` 和 `MBA_CONTEXT_MAX_CHUNKS` 参数控制深度检索的子查询数量、单轮召回数量、提前停止阈值和上下文预算。
 
 ## Memory 设计
 
@@ -189,7 +218,7 @@ MBA_COST_LAMBDA=0.12
 
 在线阶段，我把用户问题先做 Query Rewrite，再通过 Retriever 召回相关片段，随后做 Context Packing，把上下文注入 Prompt，最后调用 LLM 生成答案。这个流程可以体现完整的 RAG 工程链路。
 
-MBA-RAG 方面，我参考论文把检索策略抽象为多个 arm，让系统根据问题复杂度在 no-retrieval、light、standard、deep retrieval 之间动态选择。首版用启发式复杂度和代理 reward 实现可运行 Demo，重点展示 adaptive retrieval、成本意识和 bandit 更新思想。
+MBA-RAG 方面，我参考论文把检索策略抽象为多个 arm，让系统根据问题复杂度在 no-retrieval、light、standard、deep retrieval 之间动态选择。对于复杂问题，deep retrieval 会进一步拆分子查询、执行多轮检索、融合去重并动态停止。策略通过真实检索成本、代理 reward 和用户点赞/点踩持续更新，重点展示 adaptive retrieval、成本意识和在线 bandit 学习思想。
 
 Memory 方面，我区分了短期记忆和长期记忆。短期记忆保证多轮对话连贯，长期记忆用于沉淀团队显式确认的重要信息，例如接口规范、业务口径、项目约定。
 

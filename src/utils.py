@@ -39,7 +39,12 @@ class AppSettings:
     top_k: int
     short_term_memory_window: int
     mba_epsilon: float
+    mba_min_epsilon: float
     mba_cost_lambda: float
+    mba_deep_max_sub_queries: int
+    mba_deep_top_k_per_query: int
+    mba_deep_min_new_chunks: int
+    mba_context_max_chunks: int
 
     @property
     def use_mock_llm(self) -> bool:
@@ -67,7 +72,12 @@ def load_settings() -> AppSettings:
         top_k=int(os.getenv("TOP_K", "4")),
         short_term_memory_window=int(os.getenv("SHORT_TERM_MEMORY_WINDOW", "5")),
         mba_epsilon=float(os.getenv("MBA_EPSILON", "0.15")),
+        mba_min_epsilon=float(os.getenv("MBA_MIN_EPSILON", "0.05")),
         mba_cost_lambda=float(os.getenv("MBA_COST_LAMBDA", "0.12")),
+        mba_deep_max_sub_queries=int(os.getenv("MBA_DEEP_MAX_SUB_QUERIES", "3")),
+        mba_deep_top_k_per_query=int(os.getenv("MBA_DEEP_TOP_K_PER_QUERY", "3")),
+        mba_deep_min_new_chunks=int(os.getenv("MBA_DEEP_MIN_NEW_CHUNKS", "1")),
+        mba_context_max_chunks=int(os.getenv("MBA_CONTEXT_MAX_CHUNKS", "10")),
     )
 
 

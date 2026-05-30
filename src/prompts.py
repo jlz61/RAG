@@ -57,3 +57,21 @@ LONG_TERM_MEMORY_PROMPT = PromptTemplate.from_template(
 需要保存的长期记忆："""
 )
 
+
+MULTI_QUERY_PROMPT = PromptTemplate.from_template(
+    """你是复杂问题检索规划助手。请把用户问题拆成最多 {max_queries} 个适合向量检索的子查询。
+
+要求：
+1. 每行只输出一个子查询，不要编号，不要解释。
+2. 子查询应覆盖不同信息侧面，避免重复。
+3. 比较类问题应分别覆盖各对象及最终比较维度。
+4. 总结或方案类问题应覆盖核心概念、关键步骤和实践建议。
+
+用户问题：
+{question}
+
+Rewrite Query：
+{rewritten_query}
+
+子查询："""
+)
