@@ -6,10 +6,11 @@ from typing import List
 
 from langchain_core.output_parsers import StrOutputParser
 
+from src.mba_router import MBARouter
 from src.memory import LongTermMemory, ShortTermMemory
 from src.prompts import LONG_TERM_MEMORY_PROMPT, QUERY_REWRITE_PROMPT, RAG_QA_PROMPT
 from src.retriever import KnowledgeRetriever
-from src.utils import AppSettings, format_sources_for_answer, get_chat_llm, mock_llm_response
+from src.utils import AppSettings, MBA_POLICY_STATS_PATH, format_sources_for_answer, get_chat_llm, mock_llm_response
 
 
 class TeamKnowledgeRAGChain:
@@ -27,6 +28,11 @@ class TeamKnowledgeRAGChain:
         self.short_term_memory = short_term_memory
         self.long_term_memory = long_term_memory
         self.llm = get_chat_llm(settings)
+        self.mba_router = MBARouter(
+            stats_path=MBA_POLICY_STATS_PATH,
+            epsilon=settings.mba_epsilon,
+            cost_lambda=settings.mba_cost_lambda,
+        )
 
     def answer(self, question: str) -> dict:
         """执行完整在线 RAG：长期记忆写入/问题改写/召回/生成回答。"""
@@ -40,14 +46,29 @@ class TeamKnowledgeRAGChain:
                 "answer": answer,
                 "rewritten_query": "",
                 "retrieved_items": [],
+                "strategy_info": {},
             }
 
         rewritten_query = self.rewrite_query(question)
-        team_doc_items = self.retriever.hybrid_search(rewritten_query, top_k=self.settings.top_k)
-        memory_items = self.long_term_memory.search(rewritten_query, top_k=2)
+        chat_history = self.short_term_memory.format_history()
+        route_decision = self.mba_router.route(
+            query=rewritten_query,
+            chat_history=chat_history,
+            default_top_k=self.settings.top_k,
+        )
+
+        team_doc_items = []
+        memory_items = []
+        if route_decision.arm.name != "no_retrieval":
+            team_doc_items = self.retriever.hybrid_search(rewritten_query, top_k=route_decision.arm.top_k)
+            if route_decision.arm.use_memory:
+                memory_items = self.long_term_memory.search(
+                    rewritten_query,
+                    top_k=route_decision.arm.memory_top_k,
+                )
+
         retrieved_items = team_doc_items + memory_items
         context = self.pack_context(retrieved_items)
-        chat_history = self.short_term_memory.format_history()
 
         if self.llm is None:
             answer = mock_llm_response(question=question, context=context, retrieved_items=retrieved_items)
@@ -63,11 +84,18 @@ class TeamKnowledgeRAGChain:
             if "引用来源" not in answer:
                 answer = f"{answer.rstrip()}\n\n引用来源：\n{format_sources_for_answer(retrieved_items)}"
 
+        reward_info = self.mba_router.update_reward(route_decision, retrieved_items, answer)
+        strategy_info = {
+            **route_decision.to_dict(),
+            **reward_info,
+        }
+
         self.short_term_memory.add_turn(question, answer)
         return {
             "answer": answer,
             "rewritten_query": rewritten_query,
             "retrieved_items": retrieved_items,
+            "strategy_info": strategy_info,
         }
 
     def rewrite_query(self, question: str) -> str:
@@ -119,4 +147,3 @@ class TeamKnowledgeRAGChain:
                 f"{item.get('content', '')}"
             )
         return "\n\n".join(blocks)
-

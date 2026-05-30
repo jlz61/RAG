@@ -1,15 +1,17 @@
 # 团队知识库 RAG Demo
 
-这是一个面向团队研发知识管理的 AI Agent 助手 Demo。它支持上传团队文档、项目说明、代码规范、FAQ 等资料，并基于本地向量库完成知识库问答。项目重点展示 RAG 召回、Query Rewrite、短期记忆、长期记忆、Prompt Engineering 和团队知识库问答能力。
+这是一个面向团队研发知识管理和研发效率提升的 AI Agent Demo。它包含两个 Gradio Tab：团队知识库 RAG 和单元测试生成 Agent。项目重点展示 RAG 召回、Query Rewrite、MBA-RAG 自适应检索策略、短期记忆、长期记忆、Prompt Engineering、自动化测试生成和执行反馈修复能力。
 
 ## 功能特性
 
 - 文档上传：支持 `txt`、`md`、`pdf`。
 - 知识库构建：文档清洗、语义分块、Embedding、FAISS 本地向量入库。
 - RAG 问答：Query Rewrite、Top-K 向量召回、Context Packing、LLM 生成。
+- MBA-RAG 策略：根据问题复杂度选择 no/light/standard/deep retrieval，并用 bandit reward 更新策略统计。
 - 引用来源：回答和右侧召回面板都会展示来源文件、chunk_id、相似度分数。
 - 短期记忆：保存最近 N 轮对话，支持多轮追问。
 - 长期记忆：用户输入 `记住：xxx` 或 `remember: xxx` 后写入长期记忆向量库。
+- 单元测试 Agent：上传单个 Python 文件，自动分析代码、生成 pytest、运行测试并按失败日志修复。
 - Mock 降级：没有 API Key 时仍可运行完整 Demo 链路。
 
 ## 项目结构
@@ -28,8 +30,13 @@ team_knowledge_rag_demo/
     ├── splitter.py
     ├── retriever.py
     ├── rag_chain.py
+    ├── mba_router.py
     ├── memory.py
     ├── prompts.py
+    ├── code_analyzer.py
+    ├── unit_test_agent.py
+    ├── test_runner.py
+    ├── test_prompts.py
     └── utils.py
 ```
 
@@ -66,6 +73,8 @@ EMBEDDING_BATCH_SIZE=10
 
 TOP_K=4
 SHORT_TERM_MEMORY_WINDOW=5
+MBA_EPSILON=0.15
+MBA_COST_LAMBDA=0.12
 ```
 
 如果不配置 `OPENAI_API_KEY`，系统会自动使用 mock LLM。  
@@ -104,6 +113,28 @@ EMBEDDING_BATCH_SIZE=10
 6. 调用 OpenAI 兼容 LLM，例如 `deepseek-v4`，生成最终回答。
 7. 回答末尾展示引用来源，右侧面板展示本轮召回片段和分数。
 
+## MBA-RAG 策略优化
+
+本项目参考 MBA-RAG 论文《MBA-RAG: a Bandit Approach for Adaptive Retrieval-Augmented Generation through Question Complexity》的思想做了 Demo 近似实现。论文将不同检索/生成策略视为 multi-armed bandit 的不同 arm，通过 epsilon-greedy 平衡探索与利用，并用“答案质量 - 检索成本惩罚”的 reward 来优化策略选择。
+
+当前 Demo 不复刻 DistilBERT 训练路由器，而是使用可解释的启发式复杂度评分：
+
+- `no_retrieval`：不检索，适合寒暄或非知识库问题，成本为 0。
+- `light_retrieval`：Top-2 检索，适合简单事实问题。
+- `standard_retrieval`：默认 Top-K 检索，适合一般知识库问答。
+- `deep_retrieval`：更高 Top-K + 长期记忆检索，适合总结、对比、迁移建议、多步骤问题。
+
+策略统计保存在 `vectorstore/mba_policy_stats.json`，记录每个 arm 的选择次数、平均 reward 和最近一次策略表现。右侧“本轮召回”区域会展示 MBA-RAG 策略信息，包括复杂度、选择 arm、探索/利用模式、检索成本、reward 和选择原因。
+
+可调参数：
+
+```env
+MBA_EPSILON=0.15
+MBA_COST_LAMBDA=0.12
+```
+
+`MBA_EPSILON` 控制探索概率，`MBA_COST_LAMBDA` 控制检索成本惩罚强度。
+
 ## Memory 设计
 
 短期记忆 `short_term_memory`：
@@ -118,6 +149,29 @@ EMBEDDING_BATCH_SIZE=10
 - 用户显式输入 `记住：我们的后端接口规范是 xxx` 时，写入长期记忆 FAISS 库。
 - 后续提问时，系统会同时检索团队文档和长期记忆。
 - 适合保存团队约定、项目背景、接口规范、业务口径等高价值知识。
+
+## 单元测试 Agent 流程
+
+单元测试 Agent 位于 Gradio 的 `单元测试 Agent` Tab，首版只支持上传可信的单个 Python `.py` 文件。
+
+执行流程：
+
+1. 上传 Python 文件，并可选填写重点测试目标和业务背景。
+2. `code_analyzer.py` 使用 `ast` 静态分析函数、类、参数、docstring、异常路径和分支数量。
+3. `unit_test_agent.py` 将静态分析摘要、源码、测试目标拼接进 Prompt，调用 LLM 生成 pytest 测试。
+4. `test_runner.py` 把源码复制为临时目录中的 `target_module.py`，写入生成的 `test_target_module.py`。
+5. 使用 `python -m pytest --cov=target_module --cov-report=term-missing` 运行测试。
+6. 如果测试失败，Agent 将失败日志和当前测试代码交给 LLM，最多自动修复 2 轮。
+7. 页面输出静态分析摘要、生成的测试代码、pytest 日志、覆盖率报告和最终状态。
+
+无 API Key 时，系统会生成基础 mock pytest 模板，覆盖模块导入、函数可调用性和部分异常路径，保证 Demo 可运行。
+
+安全边界：
+
+- 首版只面向可信代码文件，不执行未知来源代码。
+- 测试只在临时目录运行，不修改上传的源码。
+- 不自动安装缺失依赖；如果被测代码依赖第三方包，运行日志会展示缺失依赖。
+- 当前没有系统级沙箱或网络隔离，不建议上传不可信代码。
 
 ## Hybrid Search 说明
 
@@ -135,9 +189,13 @@ EMBEDDING_BATCH_SIZE=10
 
 在线阶段，我把用户问题先做 Query Rewrite，再通过 Retriever 召回相关片段，随后做 Context Packing，把上下文注入 Prompt，最后调用 LLM 生成答案。这个流程可以体现完整的 RAG 工程链路。
 
+MBA-RAG 方面，我参考论文把检索策略抽象为多个 arm，让系统根据问题复杂度在 no-retrieval、light、standard、deep retrieval 之间动态选择。首版用启发式复杂度和代理 reward 实现可运行 Demo，重点展示 adaptive retrieval、成本意识和 bandit 更新思想。
+
 Memory 方面，我区分了短期记忆和长期记忆。短期记忆保证多轮对话连贯，长期记忆用于沉淀团队显式确认的重要信息，例如接口规范、业务口径、项目约定。
 
 这个项目也可以迁移到广告诊断 Data Agent 场景：团队文档知识库可以替换成广告业务 SOP、指标口径、投放诊断规则；当前的 RAG 召回和 Prompt 编排可以扩展成诊断 Agent；CodeReview Harness 的思想可以迁移成 Agent 评估 Harness，用固定案例评估召回质量、答案准确性和诊断稳定性。
+
+单元测试 Agent 可以作为研发提效能力补充来介绍：Agent 先静态理解代码结构和边界条件，再生成 pytest 测试并执行，根据失败日志继续修复测试。这体现了“代码理解 → 测试生成 → 工具调用 → 反馈修正”的 Agent 闭环，和 CodeReview / Evaluation Harness 的思路一致。
 
 ## AI CodeReview 思路
 

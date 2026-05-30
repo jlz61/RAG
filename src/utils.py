@@ -21,6 +21,7 @@ UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
 VECTORSTORE_DIR = PROJECT_ROOT / "vectorstore"
 TEAM_DOCS_INDEX_DIR = VECTORSTORE_DIR / "team_docs_faiss"
 LONG_TERM_MEMORY_INDEX_DIR = VECTORSTORE_DIR / "long_term_memory_faiss"
+MBA_POLICY_STATS_PATH = VECTORSTORE_DIR / "mba_policy_stats.json"
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ class AppSettings:
     embedding_batch_size: int
     top_k: int
     short_term_memory_window: int
+    mba_epsilon: float
+    mba_cost_lambda: float
 
     @property
     def use_mock_llm(self) -> bool:
@@ -63,6 +66,8 @@ def load_settings() -> AppSettings:
         embedding_batch_size=int(os.getenv("EMBEDDING_BATCH_SIZE", "10")),
         top_k=int(os.getenv("TOP_K", "4")),
         short_term_memory_window=int(os.getenv("SHORT_TERM_MEMORY_WINDOW", "5")),
+        mba_epsilon=float(os.getenv("MBA_EPSILON", "0.15")),
+        mba_cost_lambda=float(os.getenv("MBA_COST_LAMBDA", "0.12")),
     )
 
 
